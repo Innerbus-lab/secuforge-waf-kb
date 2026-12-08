@@ -1,0 +1,39 @@
+# KB 전용 공개 저장소(secuforge-waf-kb)의 .github/workflows/latest.yml 로 쓰는 템플릿.
+# 이 저장소(secuforge-waf)에서는 돌지 않는다. 쓰는 법: design/threat-kb/PLAN.md 3단계 · README 「자동 갱신」.
+#
+# 하는 일: 매일 최신 릴리스의 패키지(관리자가 오프라인에서 패키지 키로 서명해 올린 것)로 latest.json 을 다시 만들어
+# 신선도 키로 서명하고, 같은 릴리스에 덮어 올린다. 서버들은 기한이 지난 latest.json 을 실패로 본다.
+# 준비: 앱 저장소의 tools/kb/make_latest.py 와 wla/ed25519.py 를 이 저장소 tools/ 에 복사(앱 저장소는 비공개).
+# 비밀값: KB_TIMESTAMP_KEY (tools/kb/keygen.py --purpose timestamp 의 비밀키 hex). 패키지 키는 절대 여기 두지 않는다.
+name: latest
+on:
+  schedule: [{cron: "17 21 * * *"}]          # 매일(UTC 21:17 = KST 06:17)
+  release: {types: [published]}
+  workflow_dispatch: {}
+permissions:
+  contents: write
+concurrency: {group: latest, cancel-in-progress: false}
+jobs:
+  latest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1(앱 저장소 test.yml 과 같은 SHA 고정)
+        with: {persist-credentials: false}
+      - name: 최신 릴리스 패키지 받기
+        env: {GH_TOKEN: "${{ github.token }}"}
+        run: |
+          tag=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName -q .tagName)
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern 'threat-kb-*.zip' --dir pkg
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+      - name: latest.json 만들고 서명
+        env: {KB_TIMESTAMP_KEY: "${{ secrets.KB_TIMESTAMP_KEY }}"}
+        run: |
+          umask 077; printf '%s' "$KB_TIMESTAMP_KEY" > ts.key
+          pkg=$(ls pkg/threat-kb-*.zip | head -1)
+          python3 tools/make_latest.py --package "$pkg" --key ts.key --days 7 -o out \
+            --url "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$(basename "$pkg")"
+          rm -f ts.key
+      - name: 릴리스에 올리기
+        env: {GH_TOKEN: "${{ github.token }}"}
+        run: gh release upload "$TAG" out/latest.json out/latest.sig --repo "$GITHUB_REPOSITORY" --clobber
